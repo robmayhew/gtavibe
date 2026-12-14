@@ -1,0 +1,14 @@
+{
+  "name": "vibe-world-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Browser client for the Vibe World multiplayer open-world game",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

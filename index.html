@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vibe World</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <!-- Lobby -->
+  <div id="lobby">
+    <div class="panel">
+      <h1>Vibe World</h1>
+      <p class="sub">A multiplayer open-world city. Pick an instance and jump in.</p>
+
+      <div class="grid">
+        <label>Server
+          <select id="server">
+            <option value="production">Production</option>
+            <option value="local">Local (localhost:8080)</option>
+            <option value="custom">Custom…</option>
+          </select>
+        </label>
+        <label id="customWrap">&nbsp;
+          <input id="customUrl" placeholder="ws://host:port/ws" hidden>
+        </label>
+        <label>Name <input id="name" maxlength="16" autocomplete="off"></label>
+        <label>Color <input id="color" type="color"></label>
+      </div>
+      <p id="status"></p>
+
+      <div class="section-head">
+        <h2>Instances</h2>
+        <button id="refresh" class="secondary">Refresh</button>
+      </div>
+      <table>
+        <thead><tr><th>Name</th><th>Players</th><th>Host</th><th>NPCs</th><th></th></tr></thead>
+        <tbody id="instances"></tbody>
+      </table>
+
+      <h2>Create an instance</h2>
+      <form id="createForm" class="row">
+        <input id="newName" maxlength="24" placeholder="Friday Night">
+        <label class="check"><input id="newHost" type="checkbox" checked> Host (run the NPCs)</label>
+        <button type="submit">Create &amp; join</button>
+      </form>
+
+      <p id="lobbyError"></p>
+      <p id="contentInfo" class="small"></p>
+    </div>
+  </div>
+
+  <!-- In-game HUD -->
+  <div id="hud" hidden>
+    <div id="crosshair"></div>
+    <div id="hitmarker"></div>
+    <div id="damage"></div>
+
+    <div id="topLeft">
+      <div id="instName"></div>
+      <div id="counts"></div>
+      <div id="hostLabel"></div>
+    </div>
+
+    <canvas id="minimap" width="180" height="180"></canvas>
+    <div id="feed"></div>
+
+    <div id="chatBox">
+      <div id="chatLog"></div>
+      <input id="chatInput" maxlength="200" placeholder="Say something… (Enter to send, Esc to cancel)" hidden>
+    </div>
+
+    <div id="stats">
+      <div class="hp"><div id="hpFill"></div><span id="hpText"></span></div>
+      <div class="gun"><span id="weapon"></span> <span id="ammo"></span></div>
+    </div>
+
+    <div id="centerMsg"></div>
+  </div>
+
+  <!-- Pause menu (shown when the mouse is released) -->
+  <div id="pause" hidden>
+    <div class="panel small-panel">
+      <h2>Paused</h2>
+      <button id="btnResume">Resume (click)</button>
+      <button id="btnClaim" class="secondary">Become host</button>
+      <div id="hostTools" hidden>
+        <h3>Host tools</h3>
+        <div class="row">
+          <button id="btnThug" class="secondary">Spawn thug (Z)</button>
+          <button id="btnGuard" class="secondary">Spawn guard (X)</button>
+          <button id="btnCivilian" class="secondary">Spawn civilian (C)</button>
+        </div>
+        <div class="row">
+          <button id="btnPopulate" class="secondary">Populate streets</button>
+          <button id="btnClear" class="secondary">Clear NPCs (V)</button>
+        </div>
+      </div>
+      <button id="btnLeave" class="danger">Leave instance</button>
+      <table class="keys">
+        <tr><td>WASD</td><td>Move</td><td>Shift</td><td>Sprint</td></tr>
+        <tr><td>Mouse</td><td>Look / shoot</td><td>Space</td><td>Jump</td></tr>
+        <tr><td>1 / 2</td><td>Pistol / rifle</td><td>R</td><td>Reload</td></tr>
+        <tr><td>Enter / T</td><td>Chat</td><td>H</td><td>Claim host</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
