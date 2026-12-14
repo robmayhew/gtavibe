@@ -2,7 +2,7 @@
 //
 // It also builds /content/manifest.json on every request by scanning the
 // content folders, so a contributor only has to add a folder to get their
-// building, character or scene into the game.
+// building, character, scene or vehicle into the game.
 
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
-const CONTENT_KINDS = ['characters', 'buildings', 'scenes'];
+const CONTENT_KINDS = ['characters', 'buildings', 'scenes', 'vehicles'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

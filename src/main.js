@@ -36,7 +36,7 @@ const hud = new Hud();
 const game = new Game({ canvas: $('game'), content, hud });
 
 ui.contentInfo.textContent =
-  `Content: ${content.characters.length} character(s), ${content.buildings.length} building style(s), ${content.scenes.length} scene(s)` +
+  `Content: ${content.characters.length} character(s), ${content.buildings.length} building style(s), ${content.vehicles.length} vehicle(s), ${content.scenes.length} scene(s)` +
   (content.errors.length ? ` · ${content.errors.length} failed to load (see console)` : '');
 
 // ---------------------------------------------------------------- settings

@@ -1,4 +1,4 @@
-// Loads community content (characters, buildings, scenes) listed in
+// Loads community content (characters, buildings, scenes, vehicles) listed in
 // content/manifest.json, which server.js builds by scanning content/*/.
 // See content/README.md for how to write a content module.
 
@@ -16,6 +16,16 @@ export const fallbackCharacter = {
   },
 };
 
+export const fallbackVehicle = {
+  id: 'fallback',
+  stats: {},
+  create(THREE, { color }) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.9, 1.3, 4.4), new THREE.MeshLambertMaterial({ color: color ?? '#888888' }));
+    mesh.position.y = 0.85;
+    return mesh;
+  },
+};
+
 export const fallbackBuilding = {
   id: 'fallback',
   create(THREE, b) {
@@ -28,19 +38,7 @@ export const fallbackBuilding = {
   },
 };
 
-export function hashString(s) {
-  let h = 2166136261;
-  for (const ch of String(s)) {
-    h ^= ch.charCodeAt(0);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-/** Deterministic choice from a list, so everyone with the same content sees the same thing. */
-export function pick(list, key) {
-  return list[hashString(key) % list.length];
-}
+export { hashString, pick } from './util.js';
 
 /** Returns an Object3D from whatever a content module's create() returned. */
 export function asObject(result) {
@@ -49,7 +47,7 @@ export function asObject(result) {
 }
 
 export async function loadContent() {
-  const out = { characters: [], buildings: [], scenes: [], errors: [] };
+  const out = { characters: [], buildings: [], scenes: [], vehicles: [], errors: [] };
   let manifest = null;
   try {
     const res = await fetch('content/manifest.json', { cache: 'no-store' });
@@ -59,7 +57,7 @@ export async function loadContent() {
   }
 
   if (manifest) {
-    for (const kind of ['characters', 'buildings', 'scenes']) {
+    for (const kind of ['characters', 'buildings', 'scenes', 'vehicles']) {
       for (const path of manifest[kind] ?? []) {
         try {
           const mod = await import(new URL(`../${path}`, import.meta.url).href);
@@ -78,6 +76,7 @@ export async function loadContent() {
 
   if (!out.characters.length) out.characters.push(fallbackCharacter);
   if (!out.buildings.length) out.buildings.push(fallbackBuilding);
+  if (!out.vehicles.length) out.vehicles.push(fallbackVehicle);
   return out;
 }
 

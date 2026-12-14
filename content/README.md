@@ -7,6 +7,7 @@ content/
   characters/<your-name>/index.js
   buildings/<your-name>/index.js
   scenes/<your-name>/index.js
+  vehicles/<your-name>/index.js
 ```
 
 When the game starts, `server.js` scans these folders and lists every `index.js` in `/content/manifest.json`. The client then loads each module. To add something, create a new folder: you don't have to register it anywhere. Folders whose names start with `_` or `.` are skipped, so you can use `_wip` folders for drafts.
@@ -55,6 +56,31 @@ export default {
 - **Keep the walls on the footprint** (`w × d`, centered on `x, z`) and the roof at height `h`. Collision and bullets use that box whatever you draw, so a building that looks bigger or smaller than its box will confuse players.
 - You can add details such as roof clutter, signs or awnings, but they're cosmetic only.
 - Each building picks a style from a hash of the instance and the building index.
+
+## Vehicles
+
+```js
+export default {
+  id: 'my-car',            // keep it stable: it's how other players' clients know which car you're driving
+  name: 'My car',          // shown in "F: drive the …"
+  stats: { maxSpeed: 36, accel: 15, turn: 1.9, length: 4.4, width: 1.9 },
+  colors: ['#b3202a', '#1f4e9c'], // optional paint colors for parked cars
+  create(THREE, { color }) {
+    const object = new THREE.Group();
+    // ... body, windows, wheels
+    return {
+      object,
+      update({ dt, speed, steer }) {
+        // spin wheels by speed / radius * dt, turn front wheels by steer (−1..1)
+      },
+    };
+  },
+};
+```
+
+- Face **−Z**, sit on `y = 0`, and match `length` and `width`. The game uses those for collision.
+- `maxSpeed` is in units per second (×3.6 for km/h). It's capped at 55, because the server limits how far a player can move per update.
+- Other stats you can set: `reverseSpeed` (default 8) and `brake` (default 30).
 
 ## Scenes
 

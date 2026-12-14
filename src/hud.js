@@ -52,14 +52,16 @@ export class Hud {
     apply(value);
   }
 
-  stats({ hp, weapon, ammo, mag, reloading, players, npcs, host, isHost }) {
+  stats({ hp, weapon, ammo, mag, reloading, players, npcs, host, isHost, speed }) {
     this.#set('hp', hp, (v) => {
       $('hpFill').style.width = `${Math.max(0, v)}%`;
       $('hpFill').style.background = v > 50 ? '#4cd964' : v > 25 ? '#ffcc00' : '#ff3b30';
       $('hpText').textContent = Math.max(0, Math.round(v));
     });
-    this.#set('weapon', weapon, (v) => ($('weapon').textContent = v.toUpperCase()));
-    this.#set('ammo', reloading ? 'RELOADING' : `${ammo} / ${mag}`, (v) => ($('ammo').textContent = v));
+    const driving = speed != null;
+    this.#set('driving', driving, (v) => ($('crosshair').hidden = v));
+    this.#set('weapon', driving ? 'SPEED' : weapon.toUpperCase(), (v) => ($('weapon').textContent = v));
+    this.#set('ammo', driving ? `${Math.round(speed)} km/h` : reloading ? 'RELOADING' : `${ammo} / ${mag}`, (v) => ($('ammo').textContent = v));
     this.#set('players', `${players} player${players === 1 ? '' : 's'} · ${npcs} NPC${npcs === 1 ? '' : 's'}`, (v) => ($('counts').textContent = v));
     this.#set('host', isHost ? 'You are the host' : host ? `Host: ${host}` : 'No host (press H)', (v) => {
       $('hostLabel').textContent = v;
@@ -99,6 +101,13 @@ export class Hud {
     this.chatInput.hidden = true;
     this.chatInput.blur();
     $('chatLog').classList.remove('open');
+  }
+
+  prompt(text) {
+    this.#set('prompt', text, (v) => {
+      $('prompt').textContent = v;
+      $('prompt').hidden = !v;
+    });
   }
 
   center(text) {
@@ -155,6 +164,15 @@ export class Hud {
       ctx.arc(x, z, r, 0, Math.PI * 2);
       ctx.fill();
     };
+    ctx.fillStyle = '#5fa8d3';
+    for (const c of game.parked.values()) {
+      if (Math.abs(c.x - me.x) > 170 || Math.abs(c.z - me.z) > 170) continue;
+      ctx.save();
+      ctx.translate(c.x, c.z);
+      ctx.rotate(-c.heading);
+      ctx.fillRect(-c.stats.width / 2, -c.stats.length / 2, c.stats.width, c.stats.length);
+      ctx.restore();
+    }
     for (const n of game.npcs.values()) {
       if (!n.alive || !n.pos) continue;
       dot(n.pos.x, n.pos.z, 2.2, NPC_TYPES[n.type]?.armed ? '#ff4d4f' : '#e8e8e8');

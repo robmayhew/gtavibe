@@ -7,6 +7,9 @@ import { Avatar } from './avatar.js';
 import { NpcBrain, NPC_TYPES } from './npcAI.js';
 import * as geo from './geometry.js';
 import * as sfx from './audio.js';
+import * as veh from './vehicles.js';
+import { CarModel } from './carModel.js';
+import { pick } from './util.js';
 
 export const WEAPONS = {
   pistol: { interval: 300, range: 250, mag: 12, reload: 1200, auto: false, spread: 0.006 },
@@ -43,6 +46,9 @@ export class Game {
     this.mouseDown = false;
     this.firePressed = false;
     this.chatting = false;
+    this.lastMouse = 0;
+    this.vehicleTypes = new Map(content.vehicles.map((v) => [v.id, v]));
+    this.vehicleByCode = new Map(content.vehicles.map((v) => [veh.vehicleCode(v.id), v]));
 
     this.bulletMat = new THREE.LineBasicMaterial({ color: 0xffe08a });
     this.sparkGeo = new THREE.SphereGeometry(0.15, 6, 4);
@@ -93,6 +99,7 @@ export class Game {
     });
     addEventListener('mousemove', (e) => {
       if (!this.active || !this.locked) return;
+      this.lastMouse = performance.now();
       this.me.yaw -= e.movementX * MOUSE_SENS;
       this.me.pitch = clamp(this.me.pitch - e.movementY * MOUSE_SENS, -1.2, 0.85);
     });
@@ -141,6 +148,7 @@ export class Game {
       case 'KeyX': this.spawnNpc('guard'); break;
       case 'KeyC': this.spawnNpc('civilian'); break;
       case 'KeyV': if (this.isHost) this.send({ t: 'npcClear' }); break;
+      case 'KeyF': this.toggleVehicle(); break;
       case 'Space': e.preventDefault(); break;
     }
     this.keys.add(e.code);
@@ -181,6 +189,13 @@ export class Game {
     for (const p of m.players) this.addPlayer(p);
     for (const n of m.npcs) this.addNpc(n);
 
+    this.parked = new Map();
+    this.parkedSeq = 0;
+    this.driving = null;
+    for (const c of veh.parkedLayout(m.instance.id, this.content.vehicles)) {
+      this.addParked({ ...c, mod: this.vehicleTypes.get(c.type) });
+    }
+
     const self = this.players.get(this.myId);
     const p = self?.p ?? [30, 0, 30];
     this.me = {
@@ -206,6 +221,8 @@ export class Game {
   teardown() {
     if (!this.active) return;
     this.active = false;
+    this.driving = null;
+    sfx.engine(null);
     if (this.locked) document.exitPointerLock();
     this.chatting = false;
     this.hud.closeChat();
@@ -237,6 +254,7 @@ export class Game {
   removePlayer(id) {
     const rec = this.players?.get(id);
     if (!rec) return;
+    if (rec.vehicle) this.parkRemoteVehicle(rec);
     this.world.level.remove(rec.avatar.root);
     this.players.delete(id);
   }
@@ -376,6 +394,7 @@ export class Game {
       rec.avatar.setAlive(false);
     }
     if (m.k === 'p' && m.id === this.myId) {
+      if (this.driving) this.exitVehicle();
       this.me.alive = false;
       this.me.hp = 0;
       this.hud.center('You died. Respawning…');
@@ -439,9 +458,11 @@ export class Game {
     for (const p of this.players.values()) {
       if (p.id === this.myId) {
         const m = this.me;
-        p.pos = { x: m.x, y: m.y, z: m.z, r: m.yaw, a: m.alive ? m.anim : 0 };
+        p.pos = { x: m.x, y: m.y, z: m.z, r: this.driving ? this.driving.heading : m.yaw, a: m.alive ? m.anim : 0 };
+        p.avatar.body.visible = !this.driving;
       } else {
         interpolate(p, rt);
+        this.syncRemoteVehicle(p, dt);
       }
       p.avatar.setPose(p.pos);
       p.avatar.update(dt, time);
@@ -477,6 +498,10 @@ export class Game {
       m.anim = 0;
       return;
     }
+    if (this.driving) {
+      this.updateDriving(dt, now);
+      return;
+    }
 
     const k = this.keys;
     const f = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
@@ -499,6 +524,7 @@ export class Game {
     }
     m.vy -= GRAVITY * dt;
     m.y += m.vy * dt;
+    if (m.y < 2) veh.collideWithCars(m, [...this.parked.values()]);
     const floor = geo.collide(m, this.buildings);
     if (m.y <= floor) {
       m.y = floor;
@@ -715,6 +741,128 @@ export class Game {
     sfx.shot(Math.hypot(o[0] - m.x, o[1] - m.y, o[2] - m.z), kind);
   }
 
+  // ---------------------------------------------------------------- vehicles
+
+  addParked({ x, z, heading, mod, color, model }) {
+    mod ??= this.content.vehicles[0];
+    model ??= new CarModel(mod, color);
+    model.setPose(x, z, heading);
+    if (!model.object.parent) this.world.level.add(model.object);
+    const id = ++this.parkedSeq;
+    const car = { id, x, z, heading, mod, color, model, stats: veh.statsOf(mod) };
+    this.parked.set(id, car);
+    return car;
+  }
+
+  /** Takes a parked car off the street. Its model is kept for whoever is driving it. */
+  takeParked(id) {
+    const car = this.parked.get(id);
+    this.parked.delete(id);
+    return car;
+  }
+
+  /** Nearest parked car (optionally of one type). reach=true: close enough to get in. */
+  nearestParked(x, z, mod = null, reach = false) {
+    let best = null, bestD = reach ? Infinity : 8;
+    for (const c of this.parked.values()) {
+      if (mod && c.mod !== mod) continue;
+      const d = Math.hypot(c.x - x, c.z - z);
+      if (reach && d > c.stats.length / 2 + 1.6) continue;
+      if (d < bestD) {
+        best = c;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  toggleVehicle() {
+    if (!this.me.alive) return;
+    if (this.driving) {
+      this.exitVehicle();
+      return;
+    }
+    const car = this.nearestParked(this.me.x, this.me.z, null, true);
+    if (car && this.me.y < 2) this.enterVehicle(car);
+  }
+
+  enterVehicle(car) {
+    this.takeParked(car.id);
+    const m = this.me;
+    this.driving = { ...car, speed: 0, steer: 0, code: veh.vehicleCode(car.mod.id) };
+    Object.assign(m, { x: car.x, y: 0, z: car.z, vy: 0, yaw: car.heading, reloading: false });
+    this.mouseDown = false;
+  }
+
+  exitVehicle() {
+    const d = this.driving;
+    const m = this.me;
+    this.driving = null;
+    sfx.engine(null);
+    // step out on the driver's side (left)
+    const out = d.stats.width / 2 + 0.7;
+    const p = { x: d.x - Math.cos(d.heading) * out, y: 0, z: d.z + Math.sin(d.heading) * out };
+    geo.collide(p, this.buildings);
+    Object.assign(m, { x: p.x, y: 0, z: p.z, vy: 0, anim: 0, yaw: d.heading });
+    this.addParked(d);
+  }
+
+  updateDriving(dt, now) {
+    const d = this.driving, m = this.me, k = this.keys;
+    const input = {
+      throttle: (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
+      steer: (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0),
+      handbrake: k.has('Space'),
+    };
+    veh.driveCar(d, d.stats, input, dt);
+    if (veh.collideCar(d, d.stats, this.buildings, [...this.parked.values()])) d.speed *= Math.max(0, 1 - dt * 12);
+    d.x = clamp(d.x, -BOUND + 3, BOUND - 3);
+    d.z = clamp(d.z, -BOUND + 3, BOUND - 3);
+
+    Object.assign(m, { x: d.x, y: 0, z: d.z, vy: 0, anim: d.code, onGround: true });
+    // swing the camera back behind the car when the mouse is idle
+    if (now - this.lastMouse > 1200 && Math.abs(d.speed) > 3) {
+      m.yaw = lerpAngle(m.yaw, d.heading, Math.min(1, dt * 2.5));
+      m.pitch += (-0.18 - m.pitch) * Math.min(1, dt * 2);
+    }
+    d.model.setPose(d.x, d.z, d.heading);
+    d.model.update(dt, d.speed, d.steer);
+    sfx.engine(Math.abs(d.speed) / d.stats.maxSpeed);
+  }
+
+  /** Other players drive by sending a vehicle code as their anim value. */
+  syncRemoteVehicle(p, dt) {
+    const inCar = p.alive && veh.isVehicleAnim(p.pos.a);
+    if (inCar && !p.vehicle) {
+      const mod = this.vehicleByCode.get(p.pos.a) ?? this.content.vehicles[0];
+      // they probably took the parked car of that type next to them
+      const near = this.nearestParked(p.pos.x, p.pos.z, mod);
+      const car = near ? this.takeParked(near.id) : null;
+      const color = car?.color ?? pick(mod.colors?.length ? mod.colors : veh.CAR_COLORS, p.name);
+      const model = car?.model ?? new CarModel(mod, color);
+      if (!model.object.parent) this.world.level.add(model.object);
+      p.vehicle = { mod, color, model, stats: veh.statsOf(mod), x: p.pos.x, z: p.pos.z, heading: p.pos.r, speed: 0 };
+    } else if (!inCar && p.vehicle) {
+      this.parkRemoteVehicle(p);
+    }
+    if (p.vehicle && inCar) {
+      const v = p.vehicle;
+      const dx = p.pos.x - v.x, dz = p.pos.z - v.z;
+      const forward = -Math.sin(v.heading) * dx - Math.cos(v.heading) * dz;
+      v.speed = dt > 0 ? forward / dt : 0;
+      Object.assign(v, { x: p.pos.x, z: p.pos.z, heading: p.pos.r });
+      v.model.setPose(v.x, v.z, v.heading);
+      v.model.update(dt, v.speed, 0);
+    }
+    p.avatar.body.visible = !p.vehicle;
+  }
+
+  parkRemoteVehicle(p) {
+    const v = p.vehicle;
+    p.vehicle = null;
+    this.addParked({ x: v.x, z: v.z, heading: v.heading, mod: v.mod, color: v.color, model: v.model });
+  }
+
   // ---------------------------------------------------------------- camera, network, HUD
 
   updateCamera() {
@@ -722,8 +870,9 @@ export class Game {
     const cp = Math.cos(m.pitch);
     const dir = [-Math.sin(m.yaw) * cp, Math.sin(m.pitch), -Math.cos(m.yaw) * cp];
     const right = [Math.cos(m.yaw), 0, -Math.sin(m.yaw)];
-    const pivot = [m.x + right[0] * 0.7, m.y + 1.75, m.z + right[2] * 0.7];
-    let cam = geo.sub(pivot, geo.scale(dir, 4.5));
+    const side = this.driving ? 0 : 0.7;
+    const pivot = [m.x + right[0] * side, m.y + (this.driving ? 2.4 : 1.75), m.z + right[2] * side];
+    let cam = geo.sub(pivot, geo.scale(dir, this.driving ? 9 : 4.5));
     // don't let buildings get between the camera and the player
     const t = geo.segBuildings(pivot, cam, this.buildings);
     if (t < 1) cam = geo.lerp(pivot, cam, Math.max(0, t - 0.05));
@@ -739,7 +888,8 @@ export class Game {
     if (now - this.lastState < SEND_MS) return;
     this.lastState = now;
     const m = this.me;
-    if (m.alive) this.send({ t: 'state', p: [r2(m.x), r2(m.y), r2(m.z)], r: r4(geo.wrapAngle(m.yaw)), a: m.anim });
+    const yaw = this.driving ? this.driving.heading : m.yaw;
+    if (m.alive) this.send({ t: 'state', p: [r2(m.x), r2(m.y), r2(m.z)], r: r4(geo.wrapAngle(yaw)), a: m.anim });
     if (this.isHost) this.sendNpcBatch();
   }
 
@@ -765,7 +915,15 @@ export class Game {
     this.hud.stats({
       hp: m.hp, weapon: m.weapon, ammo: m.ammo[m.weapon], mag: WEAPONS[m.weapon].mag,
       reloading: m.reloading, players: this.players.size, npcs, host, isHost: this.isHost,
+      speed: this.driving ? Math.abs(this.driving.speed) * 3.6 : null,
     });
+    let prompt = '';
+    if (this.driving) prompt = `F: get out of the ${this.driving.mod.name ?? this.driving.mod.id}`;
+    else if (m.alive) {
+      const c = this.nearestParked(m.x, m.z, null, true);
+      if (c) prompt = `F: drive the ${c.mod.name ?? c.mod.id}`;
+    }
+    this.hud.prompt(prompt);
     if (now - this.lastMap > 100) {
       this.lastMap = now;
       this.hud.minimap(this);

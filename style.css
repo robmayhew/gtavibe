@@ -95,6 +95,10 @@ table.keys td:nth-child(odd) { color: #f5a623; font-weight: 600; }
 .gun { font-size: 18px; font-weight: 700; }
 #ammo { color: #f5a623; margin-left: 6px; }
 
+#prompt {
+  position: absolute; left: 50%; bottom: 120px; transform: translateX(-50%);
+  background: rgba(0,0,0,0.55); padding: 6px 14px; border-radius: 6px; font-size: 15px; font-weight: 600;
+}
 #centerMsg {
   position: absolute; left: 0; right: 0; top: 38%; text-align: center;
   font-size: 40px; font-weight: 800; color: #ff6b5a; letter-spacing: 1px;
