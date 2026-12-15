@@ -9,6 +9,7 @@ content/
   buildings/<your-name>/index.js
   scenes/<your-name>/index.js
   vehicles/<your-name>/index.js
+  npcs/<your-name>/index.js       (characters with their own behavior)
 ```
 
 When the game starts, `server.js` scans these folders and lists every `index.js` in `/content/manifest.json`. The client then loads each module. To add something, create a new folder: you don't have to register it anywhere. Folders whose names start with `_` or `.` are skipped, so you can use `_wip` folders for drafts.
@@ -83,6 +84,77 @@ export default {
 - `hp` is how much shooting the car takes before it blows up. A pistol bullet does 25 and a rifle bullet 15.
 - `maxSpeed` is in units per second (×3.6 for km/h). It's capped at 55, because the server limits how far a player can move per update.
 - Other stats you can set: `reverseSpeed` (default 8) and `brake` (default 30).
+
+## NPCs
+
+An NPC module makes a character with its own look and behavior: where it appears, where it walks, and what it does when something happens. Look at `npcs/mail-carrier` and `npcs/bouncer` for working examples.
+
+```js
+export default {
+  id: 'mail-carrier',      // keep it stable: other clients use it to recognize the NPC
+  name: 'Mail carrier',    // shown on the name tag and in chat
+  type: 'civilian',        // 'thug', 'guard' or 'civilian': health, gun and damage come from the server
+  model: 'blocky',         // optional: a folder in content/characters
+  color: '#2b4c9c',        // optional
+  spawn: [[6, 6]],         // optional: [x, z] or [x, z, facing] points where the host keeps one alive
+  respawn: 30,             // seconds after it dies (default 60; false = never)
+  walk: 2, run: 7,         // optional speeds (max 16)
+  nearRadius: 5,           // how close a player gets before playerNear fires (default 6)
+
+  // What it does when nothing else is going on. It starts again when it finishes.
+  async routine(npc) {
+    await npc.moveTo(6, 6);
+    await npc.wait(2000);
+    await npc.moveTo(54, 6);
+  },
+
+  on: {
+    playerNear(npc, { player }) { npc.say(`Morning, ${player.name}!`); },
+    damaged(npc, { by }) { npc.flee(by); },
+  },
+};
+```
+
+**Commands** give the NPC something to do. Each one replaces what it was doing and returns a promise:
+
+| Command | What it does | Resolves |
+|---|---|---|
+| `moveTo(x, z, { run })` | Walk (or run) straight to a point. Also takes `[x, z]`. | `true` on arrival |
+| `route(points, { run, pause, loop })` | Walk through a list of `[x, z]` points, pausing `pause` ms at each. | `true` at the end |
+| `wait(ms)` | Stand still. | `true` |
+| `wander(ms)` | Stroll around at random. | `true` |
+| `follow(player, { distance })` | Stay near a player. | `false` when they die or leave |
+| `attack(player)` | Chase and shoot (thug and guard only; a civilian flees instead). | `true` if they die, `false` if it loses them |
+| `flee(from, ms)` | Run away from a point or a player. | `true` |
+| `stop()` | Stand still until something else happens. | never |
+
+These don't interrupt anything: `say(text)` (a speech bubble everyone sees), `face(x, z)` (or `face(player)`), `playersNear(radius)`, `player(id)` and `distanceTo(x, z)`. You can also read `npc.x`, `npc.z`, `npc.hp`, `npc.doing` (the current command), and use `npc.memory`, an object for your own state that's kept between routine runs.
+
+**Events** go in `on`. Every handler gets `(npc, event)`:
+
+| Event | When | `event` |
+|---|---|---|
+| `spawn` | The NPC starts running on the host | `{}` |
+| `playerNear` / `playerLeft` | A player comes within `nearRadius` / leaves it | `{ player }` |
+| `chat` | A player within 20 units says something | `{ player, text }` |
+| `shot` | Gunfire within 45 units | `{ from: {x, z}, by, distance }` |
+| `damaged` | It was shot | `{ by, hp }` |
+| `runOver` | A car hit it | `{ by }` |
+| `died` | It died | `{ by }` |
+
+`player` and `by` look like `{ kind: 'player', id, name, x, z, distance, driving }`. For an NPC, `by` is `{ kind: 'npc', id, type, x, z }`.
+
+How interruptions work:
+- When a handler gives a command, the NPC stops what it was doing and does that instead. The routine or handler it interrupted just stops, because its `await` never finishes. Once the NPC has nothing to do, the routine starts again from the top. Use `npc.memory` to pick up where it left off.
+- Handlers that only `say` or `face` don't interrupt anything.
+- Without a `damaged` or `runOver` handler, a thug or guard fights back and a civilian runs away. Without a `shot` handler, a civilian runs from nearby gunfire.
+
+Things to know:
+- NPCs walk in straight lines and sidestep when they bump into a building, but they don't find their way around blocks. Use waypoints along the streets. The pause menu shows your current position, so you can walk somewhere and copy the coordinates.
+- Only the **host** runs scripts, and the server only knows the `type`. The host adds the NPC's id to its animation value, so other clients know what it is. `say` is sent as a chat line (`[npc 12] text`) that this client turns into a speech bubble, and other clients show as ordinary chat.
+- When the host changes, the new host starts each script fresh: `spawn` fires again and `memory` starts empty.
+- The host's pause menu has a button to spawn each NPC in front of you.
+- If a script throws an error, it's logged to the browser console and the NPC carries on.
 
 ## Scenes
 

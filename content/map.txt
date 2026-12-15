@@ -1,0 +1,50 @@
+# The city map: which building stands on which lot.
+#
+# The city is 8 × 8 blocks with roads between them. Each block has 2 × 2 lots,
+# so the grid below is 16 × 16 lots, drawn as 8 groups of 2 per line and a
+# blank line between block rows. Spaces and blank lines in the grid don't matter.
+#
+#   - Top of the grid is north (−Z), left is west (−X).
+#   - "." is an empty lot. Every other character comes from the legend.
+#   - The middle block (marked below) is where players spawn: keep it empty.
+#
+# Legend lines: <symbol> <building style> [h=height or h=low-high] [w=width] [d=depth]
+#   - The style is a folder in content/buildings/.
+#   - A lot is 24 × 24 units; w and d default to 20 (max 23.5). h defaults to 12.
+#   - With a height range, each lot picks its own height in that range.
+#
+# Everyone in a game must have the same map: walls and bullets are worked out
+# on each player's computer. Pull the latest version before you play.
+
+legend:
+T  glass-tower     h=42-62          # skyscraper
+t  glass-tower     h=22-34          # tower
+O  concrete-block  h=14-22          # offices
+h  concrete-block  h=6-10 w=18 d=18 # shops and houses
+W  concrete-block  h=8-11 w=23 d=16 # warehouse
+
+grid:
+#  west                                   east
+   WW W. hh .h  hh h. WW WW     # north edge
+   W. WW h. hh  .h hh W. .W
+
+   hh hO OO t.  Ot OO hh WW
+   h. OO tO Ot  tO O. h. W.
+
+   .h OO tt tT  Tt tO Oh hh
+   hh Ot tT TT  TT tt O. .h
+
+   hO tt TT TT  TT Tt tO hh
+   h. Ot TT T.  TT TT OO h.
+
+   hh tO tT Tt  .. TT tt hO     # ".." here is the spawn block
+   .h OO TT TT  .. tT Ot .h
+
+   hh OO tt Tt  tT tt OO hh
+   h. Ot Ot tt  tt tO O. h.
+
+   WW hh OO hO  Oh OO hh WW
+   W. h. .h hh  h. hh .h .W
+
+   WW WW W. hh  hh .W WW WW
+   .W W. WW h.  .h WW W. WW     # south edge

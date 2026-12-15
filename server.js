@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
-const CONTENT_KINDS = ['characters', 'buildings', 'scenes', 'vehicles'];
+const CONTENT_KINDS = ['characters', 'buildings', 'scenes', 'vehicles', 'npcs'];
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

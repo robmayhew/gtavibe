@@ -9,9 +9,9 @@ export class Avatar {
    * role: 'player' | 'thug' | 'guard' | 'civilian'
    * key: used to pick a model deterministically (player name or NPC id)
    */
-  constructor(content, { role, name, color, key, tag = true, max = null, hp = null }) {
+  constructor(content, { role, name, color, key, tag = true, max = null, hp = null, model = null }) {
     const options = content.characters.filter((c) => !c.appliesTo || c.appliesTo.includes(role));
-    const mod = pick(options.length ? options : content.characters, key);
+    const mod = content.characters.find((c) => c.id === model) ?? pick(options.length ? options : content.characters, key);
 
     this.root = new THREE.Group();
     this.body = new THREE.Group(); // tipped over when dead
@@ -56,6 +56,38 @@ export class Avatar {
     }
   }
 
+  /** A speech bubble above the head for a few seconds. */
+  say(text, ms = 4500) {
+    if (!this.bubble) {
+      this.bubbleCanvas = document.createElement('canvas');
+      this.bubbleCanvas.width = 512;
+      this.bubbleCanvas.height = 96;
+      this.bubbleTex = new THREE.CanvasTexture(this.bubbleCanvas);
+      this.bubbleTex.colorSpace = THREE.SRGBColorSpace;
+      this.bubble = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.bubbleTex, depthWrite: false, transparent: true }));
+      this.bubble.scale.set(4.8, 0.9, 1);
+      this.bubble.position.y = 3.6;
+      this.root.add(this.bubble);
+    }
+    const ctx = this.bubbleCanvas.getContext('2d');
+    ctx.clearRect(0, 0, 512, 96);
+    ctx.font = '30px system-ui, sans-serif';
+    let line = text.length > 34 ? `${text.slice(0, 33)}…` : text;
+    const w = Math.min(500, ctx.measureText(line).width + 36);
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.beginPath();
+    ctx.roundRect(256 - w / 2, 8, w, 62, 18);
+    ctx.moveTo(244, 70); ctx.lineTo(256, 90); ctx.lineTo(268, 70);
+    ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(line, 256, 40);
+    this.bubbleTex.needsUpdate = true;
+    this.bubble.visible = true;
+    this.bubbleUntil = performance.now() + ms;
+  }
+
   setHp(hp) {
     this.hp = hp;
     this.drawTag();
@@ -97,6 +129,7 @@ export class Avatar {
   }
 
   update(dt, time) {
+    if (this.bubble?.visible && performance.now() > this.bubbleUntil) this.bubble.visible = false;
     const target = this.alive ? 0 : Math.PI / 2;
     this.fall += (target - this.fall) * Math.min(1, dt * 8);
     // anim 3: sent flying by a car, so tumble head over heels

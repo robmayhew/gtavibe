@@ -38,12 +38,25 @@ export class Hud {
     $('btnPopulate').onclick = actions.populate;
     $('btnClear').onclick = actions.clear;
     $('btnLeave').onclick = actions.leave;
+    // one button per scripted NPC in content/npcs
+    $('scriptedRow').replaceChildren(
+      ...actions.scripted.map((def) => {
+        const b = document.createElement('button');
+        b.className = 'secondary';
+        b.textContent = `Spawn ${def.name ?? def.id}`;
+        b.onclick = () => actions.spawn(def.id);
+        return b;
+      }),
+    );
+    $('scriptedRow').hidden = !actions.scripted.length;
   }
 
-  showPause(show, isHost, hostFree) {
+  showPause(show, isHost, hostFree, me) {
     this.pause.hidden = !show;
     $('hostTools').hidden = !isHost;
     $('btnClaim').hidden = !hostFree;
+    // handy when writing NPC routes or editing the map
+    if (show && me) $('where').textContent = `You are at x ${me.x.toFixed(1)}, z ${me.z.toFixed(1)}`;
   }
 
   #set(key, value, apply) {

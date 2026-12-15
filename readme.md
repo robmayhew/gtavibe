@@ -40,6 +40,7 @@ content/
   buildings/    building styles
   scenes/       props and decorations (streets, lamps, …)
   vehicles/     cars people can drive
+  npcs/         characters with their own routes and behavior
 ```
 
 These folders are pulled in when the game starts up to assemble the world. See [content/README.md](content/README.md) for how to write a content module.
@@ -50,7 +51,7 @@ The engine code is in `src/`:
 |---|---|
 | `main.js` | Lobby and connection |
 | `game.js` | Movement, shooting, camera, and the network protocol |
-| `npcAI.js` | NPC behavior (run by the host) |
+| `npcAI.js`, `npcScript.js` | NPC behavior, and running NPC scripts from `content/npcs` (both run by the host) |
 | `vehicles.js`, `carModel.js` | Parked cars, driving and car collision |
 | `cityMap.js`, `city.js`, `geometry.js` | Reading the map, and hit tests; these must match every other client |
 | `world.js`, `avatar.js`, `content.js` | Scene setup and content loading |

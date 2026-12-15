@@ -48,7 +48,7 @@ export function asObject(result) {
 }
 
 export async function loadContent() {
-  const out = { characters: [], buildings: [], scenes: [], vehicles: [], map: { legend: new Map(), grid: [] }, errors: [] };
+  const out = { characters: [], buildings: [], scenes: [], vehicles: [], npcs: [], map: { legend: new Map(), grid: [] }, errors: [] };
   let manifest = null;
   try {
     const res = await fetch('content/manifest.json', { cache: 'no-store' });
@@ -58,11 +58,18 @@ export async function loadContent() {
   }
 
   if (manifest) {
-    for (const kind of ['characters', 'buildings', 'scenes', 'vehicles']) {
+    for (const kind of ['characters', 'buildings', 'scenes', 'vehicles', 'npcs']) {
       for (const path of manifest[kind] ?? []) {
         try {
           const mod = await import(new URL(`../${path}`, import.meta.url).href);
           const def = mod.default;
+          if (kind === 'npcs') {
+            // scripted characters: no create(), but a server type for health and weapons
+            if (!def?.id) throw new Error('an NPC needs an id');
+            if (!['thug', 'guard', 'civilian'].includes(def.type)) throw new Error('type must be "thug", "guard" or "civilian"');
+            out.npcs.push(def);
+            continue;
+          }
           if (!def || typeof def.create !== 'function') throw new Error('default export needs a create() function');
           out[kind].push({ ...def, id: def.id ?? path });
         } catch (e) {

@@ -154,28 +154,8 @@ export class NpcBrain {
     }
 
     if (speed > 0) {
-      if (now < this.detourUntil && this.detour) [mx, mz] = this.detour;
-      const step = speed * dt;
-      const px = n.x, pz = n.z;
-      const p = { x: n.x + mx * step, y: 0, z: n.z + mz * step };
-      geo.collide(p, game.buildings);
-      n.x = clamp(p.x, -BOUND, BOUND);
-      n.z = clamp(p.z, -BOUND, BOUND);
-      const moved = Math.hypot(n.x - px, n.z - pz);
-      if (moved < step * 0.3) {
-        this.stuck += dt;
-        if (this.stuck > 0.4) {
-          // walk sideways for a moment to get around the corner
-          this.stuck = 0;
-          const side = Math.random() < 0.5 ? 1 : -1;
-          this.detour = [-mz * side, mx * side];
-          this.detourUntil = now + 900;
-          this.wanderDir = Math.random() * Math.PI * 2;
-        }
-      } else {
-        this.stuck = Math.max(0, this.stuck - dt);
-      }
-      if (face === null && moved > 1e-4) face = geo.yawTo(n.x - px, n.z - pz);
+      const f = walkStep(this, n, mx, mz, speed, dt, now, game);
+      if (face === null) face = f;
     }
 
     if (face !== null) n.r = face;
@@ -183,10 +163,45 @@ export class NpcBrain {
   }
 
   fire(game, targetPos, yaw) {
-    const n = this.npc, c = this.cfg;
-    const o = [n.x - Math.sin(yaw) * 0.4, n.y + geo.MUZZLE_HEIGHT, n.z - Math.cos(yaw) * 0.4];
-    let d = geo.normalize([targetPos.x - o[0], targetPos.y + geo.CHEST_HEIGHT - o[1], targetPos.z - o[2]]);
-    d = geo.normalize(d.map((v) => v + (Math.random() * 2 - 1) * c.spread));
-    game.npcFire(n, o, d, c.range);
+    shootAt(this.npc, this.cfg, targetPos, yaw, game);
   }
+}
+
+/**
+ * Moves an NPC one frame in direction (mx, mz) with building collision. When
+ * it's stuck on a corner it sidesteps for a moment. state keeps the stuck timer
+ * between frames. Returns the yaw it moved toward, or null if it didn't move.
+ */
+export function walkStep(state, n, mx, mz, speed, dt, now, game) {
+  if (now < (state.detourUntil ?? 0) && state.detour) [mx, mz] = state.detour;
+  const step = speed * dt;
+  const px = n.x, pz = n.z;
+  const p = { x: n.x + mx * step, y: 0, z: n.z + mz * step };
+  geo.collide(p, game.buildings);
+  n.x = clamp(p.x, -BOUND, BOUND);
+  n.z = clamp(p.z, -BOUND, BOUND);
+  const moved = Math.hypot(n.x - px, n.z - pz);
+  state.stuck ??= 0;
+  if (moved < step * 0.3) {
+    state.stuck += dt;
+    if (state.stuck > 0.4) {
+      // walk sideways for a moment to get around the corner
+      state.stuck = 0;
+      const side = Math.random() < 0.5 ? 1 : -1;
+      state.detour = [-mz * side, mx * side];
+      state.detourUntil = now + 900;
+      state.wanderDir = Math.random() * Math.PI * 2;
+    }
+  } else {
+    state.stuck = Math.max(0, state.stuck - dt);
+  }
+  return moved > 1e-4 ? geo.yawTo(n.x - px, n.z - pz) : null;
+}
+
+/** Fires one shot from an armed NPC at a target position (feet). */
+export function shootAt(n, cfg, targetPos, yaw, game) {
+  const o = [n.x - Math.sin(yaw) * 0.4, n.y + geo.MUZZLE_HEIGHT, n.z - Math.cos(yaw) * 0.4];
+  let d = geo.normalize([targetPos.x - o[0], targetPos.y + geo.CHEST_HEIGHT - o[1], targetPos.z - o[2]]);
+  d = geo.normalize(d.map((v) => v + (Math.random() * 2 - 1) * cfg.spread));
+  game.npcFire(n, o, d, cfg.range);
 }

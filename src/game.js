@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { World } from './world.js';
 import { Avatar } from './avatar.js';
 import { NpcBrain, NPC_TYPES } from './npcAI.js';
+import { ScriptBrain, npcKindCode, npcKindAnim, decodeNpcAnim } from './npcScript.js';
 import * as geo from './geometry.js';
 import * as sfx from './audio.js';
 import * as veh from './vehicles.js';
@@ -27,6 +28,7 @@ const LOBBY_CITY = 'downtown';
 const r2 = (v) => Math.round(v * 100) / 100;
 const r4 = (v) => Math.round(v * 10000) / 10000;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const NPC_SAY = /^\[npc (\d+)\] ([\s\S]*)$/; // how scripted NPCs talk: a chat line from the host
 const HIT_COOLDOWN = 1200; // ms before the same car can hit the same person again
 const CIVILIAN_COLORS = ['#c0504d', '#4f81bd', '#9bbb59', '#8064a2', '#4bacc6', '#f79646', '#d4c94a', '#e07bb5'];
 
@@ -50,6 +52,8 @@ export class Game {
     this.lastMouse = 0;
     this.vehicleTypes = new Map(content.vehicles.map((v) => [v.id, v]));
     this.vehicleByCode = new Map(content.vehicles.map((v) => [veh.vehicleCode(v.id), v]));
+    this.npcKinds = new Map(content.npcs.map((d) => [d.id, d]));
+    this.npcKindByCode = new Map(content.npcs.map((d) => [npcKindCode(d.id), d]));
 
     this.bulletMat = new THREE.LineBasicMaterial({ color: 0xffe08a });
     this.sparkGeo = new THREE.SphereGeometry(0.15, 6, 4);
@@ -66,6 +70,7 @@ export class Game {
       resume: () => this.lock(),
       claimHost: () => this.send({ t: 'claimHost' }),
       spawn: (type) => this.spawnNpc(type),
+      scripted: content.npcs,
       populate: () => this.populate(),
       clear: () => this.send({ t: 'npcClear' }),
       leave: () => this.send({ t: 'leave' }),
@@ -173,7 +178,7 @@ export class Game {
   }
 
   updatePause() {
-    this.hud.showPause(this.active && !this.locked && !this.chatting, this.isHost, this.hostId == null);
+    this.hud.showPause(this.active && !this.locked && !this.chatting, this.isHost, this.hostId == null, this.me);
   }
 
   // ---------------------------------------------------------------- instance lifecycle
@@ -191,6 +196,12 @@ export class Game {
     this.npcShots = [];
     this.npcHits = [];
     this.recentHits = new Map(); // "car:victim" → time, so one bump is one hit
+    this.pendingSpawns = [];     // scripted NPCs we asked the server for
+    this.spawnSlots = new Map(); // "kind:index" → { npcId, goneAt } for each spawn point
+    this.sayQueue = [];
+    this.lastSay = 0;
+    this.hostSince = m.hostId === m.id ? performance.now() : null;
+    this.lastMaintain = 0;
 
     for (const p of m.players) this.addPlayer(p);
     for (const n of m.npcs) this.addNpc(n);
@@ -267,20 +278,55 @@ export class Game {
 
   addNpc(n) {
     this.removeNpc(n.id);
-    const color = CIVILIAN_COLORS[n.id % CIVILIAN_COLORS.length];
     const alive = n.hp > 0;
-    const avatar = new Avatar(this.content, { role: n.type, name: n.type, color, key: `${n.type}:${n.id}`, hp: n.hp, max: n.max });
-    avatar.setAlive(alive);
-    this.world.level.add(avatar.root);
     const pos = { x: n.p[0], y: n.p[1], z: n.p[2], r: n.r ?? 0, a: 0 };
     const rec = {
-      id: n.id, type: n.type, hp: n.hp, max: n.max, alive, avatar,
+      id: n.id, type: n.type, hp: n.hp, max: n.max, alive, avatar: null,
       x: pos.x, y: pos.y, z: pos.z, r: pos.r, a: 0, // simulation state (host) / latest snapshot (others)
       pos, buf: [{ t: performance.now(), ...pos }], brain: null,
+      kind: undefined, // scripted NPC definition; null = plain NPC; undefined = don't know yet
     };
     this.npcs.set(n.id, rec);
-    avatar.setPose(pos);
+    // the host knows which scripted NPC it asked for; everyone else learns it from `snap`
+    if (this.isHost) {
+      const i = this.pendingSpawns.findIndex((s) => s.def.type === n.type && Math.hypot(s.x - pos.x, s.z - pos.z) < 1);
+      if (i >= 0) {
+        const [req] = this.pendingSpawns.splice(i, 1);
+        rec.kind = req.def;
+        if (req.slot) this.spawnSlots.set(req.slot, { npcId: n.id, goneAt: null });
+      } else {
+        rec.kind = null;
+      }
+    }
+    this.buildNpcAvatar(rec);
     return rec;
+  }
+
+  buildNpcAvatar(rec) {
+    if (rec.avatar) this.world.level.remove(rec.avatar.root);
+    const def = rec.kind;
+    const color = def?.color ?? CIVILIAN_COLORS[rec.id % CIVILIAN_COLORS.length];
+    const avatar = new Avatar(this.content, {
+      role: rec.type, name: def?.name ?? rec.type, color, key: `${rec.type}:${rec.id}`, hp: rec.hp, max: rec.max, model: def?.model,
+    });
+    avatar.setAlive(rec.alive);
+    avatar.setPose(rec.pos);
+    this.world.level.add(avatar.root);
+    rec.avatar = avatar;
+  }
+
+  /** A scripted NPC's kind, from the anim value in `snap`. */
+  learnNpcKind(rec, a) {
+    const { code } = decodeNpcAnim(a);
+    const def = code == null ? null : this.npcKindByCode.get(code) ?? null;
+    if (rec.kind === def) return;
+    if (def === null) {
+      if (rec.kind === undefined) rec.kind = null; // a plain NPC (and never forget a scripted one)
+      return;
+    }
+    rec.kind = def;
+    rec.brain = null;
+    this.buildNpcAvatar(rec);
   }
 
   removeNpc(id) {
@@ -304,6 +350,8 @@ export class Game {
     }
     if (!wasHost && nowHost) {
       for (const n of this.npcs.values()) n.brain = null; // fresh brains, from current positions
+      this.hostSince = performance.now();
+      this.spawnSlots = new Map();
     }
     this.updatePause();
   }
@@ -337,8 +385,16 @@ export class Game {
       case 'npcAdd': this.addNpc(m.npc); break;
       case 'npcRemove': this.removeNpc(m.id); break;
       case 'chat': {
+        const said = NPC_SAY.exec(m.text ?? '');
+        const npc = said && this.npcs.get(Number(said[1]));
+        if (npc) {
+          npc.avatar.say(said[2]);
+          this.hud.chat(npc.kind?.name ?? npc.type, said[2], '#f5d76e');
+          break;
+        }
         const p = this.players.get(m.id);
         this.hud.chat(m.name, m.text, p?.color ?? '#fff');
+        if (this.isHost && p) for (const n of this.npcs.values()) n.brain?.onChat?.(p, m.text);
         break;
       }
       case 'error':
@@ -354,10 +410,15 @@ export class Game {
       const p = this.players.get(id);
       if (p) pushSample(p, { t, x, y, z, r, a });
     }
+    for (const [id, , , , , a] of m.npcs ?? []) {
+      const n = this.npcs.get(id);
+      if (n && (n.kind === undefined || (!this.isHost && decodeNpcAnim(a).code !== (n.kind ? npcKindCode(n.kind.id) : null)))) this.learnNpcKind(n, a);
+    }
     if (this.isHost) return; // we simulate NPCs ourselves
-    for (const [id, x, y, z, r, a] of m.npcs ?? []) {
+    for (const [id, x, y, z, r, raw] of m.npcs ?? []) {
       const n = this.npcs.get(id);
       if (!n) continue;
+      const a = decodeNpcAnim(raw).anim;
       pushSample(n, { t, x, y, z, r, a });
       Object.assign(n, { x, y, z, r, a });
     }
@@ -401,7 +462,10 @@ export class Game {
       rec.hp = 0;
       rec.avatar.setAlive(false);
     }
-    if (m.k === 'n' && rec) rec.knock = null;
+    if (m.k === 'n' && rec) {
+      rec.knock = null;
+      rec.brain?.onDied?.(m.by);
+    }
     if (m.k === 'p' && m.id === this.myId) {
       if (this.driving) this.exitVehicle();
       this.me.knock = null;
@@ -433,7 +497,8 @@ export class Game {
   nameOf(by) {
     if (!by) return 'someone';
     if (by[0] === 'p') return by[1] === this.myId ? 'You' : this.players.get(by[1])?.name ?? 'someone';
-    return `a ${this.npcs.get(by[1])?.type ?? 'NPC'}`;
+    const n = this.npcs.get(by[1]);
+    return n?.kind?.name ?? `a ${n?.type ?? 'NPC'}`;
   }
 
   posOf(by) {
@@ -479,11 +544,12 @@ export class Game {
     }
 
     this.carImpacts(now);
+    if (this.isHost) this.maintainScripted(now);
 
     const host = this.isHost;
     for (const n of this.npcs.values()) {
       if (host) {
-        n.brain ??= new NpcBrain(n);
+        n.brain ??= n.kind ? new ScriptBrain(n, n.kind, this) : new NpcBrain(n);
         n.brain.update(dt, now, this);
         n.pos = { x: n.x, y: n.y, z: n.z, r: n.r, a: n.a };
       } else {
@@ -662,6 +728,7 @@ export class Game {
     for (const n of this.npcs.values()) n.brain?.onShot(o, by);
   }
 
+  /** Spawns a thug, guard or civilian, or a scripted NPC by its id, in front of me. */
   spawnNpc(type) {
     if (!this.isHost) {
       this.hud.feed('Only the host can spawn NPCs (press H to become host if there is none)');
@@ -670,7 +737,61 @@ export class Game {
     const m = this.me;
     const p = { x: m.x - Math.sin(m.yaw) * 8, y: 0, z: m.z - Math.cos(m.yaw) * 8 };
     geo.collide(p, this.buildings);
-    this.send({ t: 'npcSpawn', type, p: [r2(p.x), 0, r2(p.z)], r: r4(geo.wrapAngle(m.yaw + Math.PI)) });
+    const def = this.npcKinds.get(type);
+    if (def) this.spawnScripted(def, p.x, p.z, geo.wrapAngle(m.yaw + Math.PI));
+    else this.send({ t: 'npcSpawn', type, p: [r2(p.x), 0, r2(p.z)], r: r4(geo.wrapAngle(m.yaw + Math.PI)) });
+  }
+
+  spawnScripted(def, x, z, r = 0, slot = null) {
+    x = r2(x);
+    z = r2(z);
+    this.pendingSpawns.push({ def, x, z, slot, t: performance.now() });
+    this.send({ t: 'npcSpawn', type: def.type, p: [x, 0, z], r: r4(r) });
+  }
+
+  /**
+   * Host: keeps one of each scripted NPC at each of its `spawn` points, and
+   * brings them back `respawn` seconds after they die (default 60).
+   */
+  maintainScripted(now) {
+    if (now - this.lastMaintain < 1000 || now - this.hostSince < 2000) return; // wait for snapshots first
+    this.lastMaintain = now;
+    this.pendingSpawns = this.pendingSpawns.filter((s) => now - s.t < 5000);
+    const claimed = new Set([...this.spawnSlots.values()].map((s) => s.npcId));
+    for (const def of this.content.npcs) {
+      (def.spawn ?? []).forEach((pt, i) => {
+        const key = `${def.id}:${i}`;
+        const at = Array.isArray(pt) ? { x: pt[0], z: pt[1], r: pt[2] ?? 0 } : pt;
+        let slot = this.spawnSlots.get(key);
+        if (!slot) {
+          // after a host change: adopt an existing NPC of this kind, nearest first
+          let best = null, bestD = Infinity;
+          for (const n of this.npcs.values()) {
+            if (n.kind !== def || !n.alive || claimed.has(n.id)) continue;
+            const d = Math.hypot(n.x - at.x, n.z - at.z);
+            if (d < bestD) [best, bestD] = [n, d];
+          }
+          slot = { npcId: best?.id ?? null, goneAt: best ? null : -Infinity };
+          if (best) claimed.add(best.id);
+          this.spawnSlots.set(key, slot);
+        }
+        const npc = slot.npcId != null ? this.npcs.get(slot.npcId) : null;
+        if (npc?.alive) return;
+        slot.goneAt ??= now;
+        const wait = def.respawn === false ? Infinity : (def.respawn ?? 60) * 1000;
+        if (slot.goneAt !== -Infinity && now - slot.goneAt < wait) return;
+        if (this.pendingSpawns.some((s) => s.slot === key)) return;
+        slot.npcId = null;
+        slot.goneAt = now + 5000; // don't ask again while the server answers
+        this.spawnScripted(def, at.x, at.z, at.r ?? 0, key);
+      });
+    }
+  }
+
+  /** A scripted NPC talks: a chat line everyone's client turns into a speech bubble. */
+  npcSay(n, text) {
+    this.sayQueue.push(`[npc ${n.id}] ${text.slice(0, 180)}`);
+    if (this.sayQueue.length > 10) this.sayQueue.shift();
   }
 
   /** Spawn a mix of NPCs along the streets around the player. */
@@ -1107,13 +1228,18 @@ export class Game {
     const yaw = this.driving ? this.driving.heading : m.yaw;
     if (m.alive) this.send({ t: 'state', p: [r2(m.x), r2(m.y), r2(m.z)], r: r4(geo.wrapAngle(yaw)), a: m.anim });
     if (this.isHost) this.sendNpcBatch();
+    if (this.sayQueue.length && now - this.lastSay > 350) {
+      this.lastSay = now;
+      this.send({ t: 'chat', text: this.sayQueue.shift() });
+    }
   }
 
   sendNpcBatch() {
     const msg = { t: 'npc' };
     const s = [];
     for (const n of this.npcs.values()) {
-      if (n.alive) s.push([n.id, r2(n.x), r2(n.y), r2(n.z), r4(geo.wrapAngle(n.r)), n.a]);
+      // scripted NPCs add their kind to the anim value, so other clients know what they are
+      if (n.alive) s.push([n.id, r2(n.x), r2(n.y), r2(n.z), r4(geo.wrapAngle(n.r)), n.kind ? npcKindAnim(n.kind.id, n.a) : n.a]);
     }
     if (s.length) msg.s = s;
     if (this.npcShots.length) msg.f = this.npcShots;
