@@ -3,6 +3,7 @@
 // See content/README.md for how to write a content module.
 
 import * as THREE from 'three';
+import { parseMap } from './cityMap.js';
 
 export const fallbackCharacter = {
   id: 'fallback',
@@ -47,7 +48,7 @@ export function asObject(result) {
 }
 
 export async function loadContent() {
-  const out = { characters: [], buildings: [], scenes: [], vehicles: [], errors: [] };
+  const out = { characters: [], buildings: [], scenes: [], vehicles: [], map: { legend: new Map(), grid: [] }, errors: [] };
   let manifest = null;
   try {
     const res = await fetch('content/manifest.json', { cache: 'no-store' });
@@ -72,6 +73,15 @@ export async function loadContent() {
     }
   } else {
     out.errors.push('content/manifest.json not found (start the game with "npm start")');
+  }
+
+  try {
+    const res = await fetch('content/map.txt', { cache: 'no-store' });
+    if (!res.ok) throw new Error('content/map.txt not found');
+    out.map = parseMap(await res.text());
+  } catch (e) {
+    console.error(e);
+    out.errors.push(`${e.message} (the city will be empty)`);
   }
 
   if (!out.characters.length) out.characters.push(fallbackCharacter);

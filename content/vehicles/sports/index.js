@@ -3,7 +3,7 @@
 export default {
   id: 'sports',
   name: 'Sports car',
-  stats: { maxSpeed: 50, accel: 24, turn: 2.3, length: 4.3, width: 2.0 },
+  stats: { maxSpeed: 50, accel: 24, turn: 2.3, length: 4.3, width: 2.0, height: 1.3, hp: 110 },
   colors: ['#d81e1e', '#f2c200', '#ff6a00', '#111111', '#e8e8e8', '#1b5fd6'],
 
   create(THREE, { color }) {

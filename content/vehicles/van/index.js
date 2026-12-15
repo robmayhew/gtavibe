@@ -3,7 +3,7 @@
 export default {
   id: 'van',
   name: 'Van',
-  stats: { maxSpeed: 27, accel: 10, turn: 1.5, length: 5.0, width: 2.1 },
+  stats: { maxSpeed: 27, accel: 10, turn: 1.5, length: 5.0, width: 2.1, height: 2.5, hp: 220 },
   colors: ['#e8e8e8', '#d8d2c4', '#2c4a6e', '#c55a11', '#3b6e3b'],
 
   create(THREE, { color }) {

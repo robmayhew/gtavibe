@@ -1,30 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cityLayout } from '../src/city.js';
 import * as geo from '../src/geometry.js';
-
-test('city is deterministic per instance id', () => {
-  const a = cityLayout('docks'), b = cityLayout('docks'), c = cityLayout('Docks');
-  assert.deepEqual(a, b);
-  assert.notDeepEqual(a, c);
-  assert.ok(a.length >= 63 && a.length <= 252);
-});
-
-test('spawn block (x 0..60, z 0..60) is open', () => {
-  for (const b of cityLayout('docks')) {
-    const overlaps = b.maxX > 0 && b.minX < 60 && b.maxZ > 0 && b.minZ < 60;
-    assert.ok(!overlaps, `building at ${b.x},${b.z} overlaps spawn block`);
-  }
-});
-
-test('buildings stay inside their block, off the roads', () => {
-  for (const b of cityLayout('downtown')) {
-    const bx = Math.floor(b.x / 60), bz = Math.floor(b.z / 60);
-    assert.ok(b.minX >= bx * 60 + 4 && b.maxX <= bx * 60 + 56);
-    assert.ok(b.minZ >= bz * 60 + 4 && b.maxZ <= bz * 60 + 56);
-    assert.ok(b.h >= 4);
-  }
-});
 
 const box = { minX: 0, maxX: 10, minZ: 0, maxZ: 10, h: 5, x: 5, z: 5, w: 10, d: 10 };
 

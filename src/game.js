@@ -12,8 +12,8 @@ import { CarModel } from './carModel.js';
 import { pick } from './util.js';
 
 export const WEAPONS = {
-  pistol: { interval: 300, range: 250, mag: 12, reload: 1200, auto: false, spread: 0.006 },
-  rifle: { interval: 110, range: 250, mag: 30, reload: 2000, auto: true, spread: 0.018 },
+  pistol: { damage: 25, interval: 300, range: 250, mag: 12, reload: 1200, auto: false, spread: 0.006 },
+  rifle: { damage: 15, interval: 110, range: 250, mag: 30, reload: 2000, auto: true, spread: 0.018 },
 };
 
 const BULLET_SPEED = 220;
@@ -27,6 +27,7 @@ const LOBBY_CITY = 'downtown';
 const r2 = (v) => Math.round(v * 100) / 100;
 const r4 = (v) => Math.round(v * 10000) / 10000;
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const HIT_COOLDOWN = 1200; // ms before the same car can hit the same person again
 const CIVILIAN_COLORS = ['#c0504d', '#4f81bd', '#9bbb59', '#8064a2', '#4bacc6', '#f79646', '#d4c94a', '#e07bb5'];
 
 export class Game {
@@ -53,6 +54,10 @@ export class Game {
     this.bulletMat = new THREE.LineBasicMaterial({ color: 0xffe08a });
     this.sparkGeo = new THREE.SphereGeometry(0.15, 6, 4);
     this.sparkMat = new THREE.MeshBasicMaterial({ color: 0xffcc66 });
+    this.puffGeo = new THREE.SphereGeometry(0.5, 6, 4);
+    this.smokeMat = new THREE.MeshBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55, depthWrite: false });
+    this.fireMat = new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0.85, depthWrite: false });
+    this.blastMat = new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.9, depthWrite: false });
 
     this.resize();
     addEventListener('resize', () => this.resize());
@@ -185,6 +190,7 @@ export class Game {
     this.effects = [];
     this.npcShots = [];
     this.npcHits = [];
+    this.recentHits = new Map(); // "car:victim" → time, so one bump is one hit
 
     for (const p of m.players) this.addPlayer(p);
     for (const n of m.npcs) this.addNpc(n);
@@ -201,7 +207,7 @@ export class Game {
     this.me = {
       x: p[0], y: p[1], z: p[2], vy: 0,
       yaw: self?.r ?? 0, pitch: -0.1,
-      anim: 0, onGround: true,
+      anim: 0, onGround: true, knock: null,
       alive: self?.alive ?? true, hp: self?.hp ?? 100,
       weapon: 'rifle',
       ammo: { pistol: WEAPONS.pistol.mag, rifle: WEAPONS.rifle.mag },
@@ -363,7 +369,9 @@ export class Game {
     const range = m.by?.[0] === 'p'
       ? WEAPONS[m.w]?.range ?? 250
       : NPC_TYPES[this.npcs.get(m.by?.[1])?.type]?.range ?? 90;
-    this.spawnBullet({ o: m.o, d: geo.normalize(m.d), range, by: m.by, mode: null });
+    const d = geo.normalize(m.d);
+    this.spawnBullet({ o: m.o, d, range, by: m.by, mode: null });
+    this.shotAtMyCar(m.o, d, range, m.by?.[0] === 'p' ? WEAPONS[m.w]?.damage : NPC_TYPES[this.npcs.get(m.by[1])?.type]?.damage);
     this.playShot(m.o, m.w ?? 'npc');
     this.notifyShot(m.o, m.by);
   }
@@ -393,8 +401,10 @@ export class Game {
       rec.hp = 0;
       rec.avatar.setAlive(false);
     }
+    if (m.k === 'n' && rec) rec.knock = null;
     if (m.k === 'p' && m.id === this.myId) {
       if (this.driving) this.exitVehicle();
+      this.me.knock = null;
       this.me.alive = false;
       this.me.hp = 0;
       this.hud.center('You died. Respawning…');
@@ -413,7 +423,7 @@ export class Game {
     p.pos = pos;
     if (m.id === this.myId) {
       Object.assign(this.me, {
-        x: m.p[0], y: m.p[1], z: m.p[2], vy: 0, alive: true, hp: m.hp,
+        x: m.p[0], y: m.p[1], z: m.p[2], vy: 0, alive: true, hp: m.hp, knock: null,
         reloading: false, ammo: { pistol: WEAPONS.pistol.mag, rifle: WEAPONS.rifle.mag },
       });
       this.hud.center('');
@@ -468,6 +478,8 @@ export class Game {
       p.avatar.update(dt, time);
     }
 
+    this.carImpacts(now);
+
     const host = this.isHost;
     for (const n of this.npcs.values()) {
       if (host) {
@@ -482,6 +494,7 @@ export class Game {
     }
 
     this.updateBullets(dt);
+    this.carSmoke(dt, now);
     this.updateEffects(dt);
     this.updateCamera();
     this.netTick(now);
@@ -500,6 +513,18 @@ export class Game {
     }
     if (this.driving) {
       this.updateDriving(dt, now);
+      return;
+    }
+    if (m.knock) {
+      // sent flying: no control until we land and get up
+      if (!veh.flyStep(m, this.buildings, dt)) {
+        m.knock = null;
+        m.vy = 0;
+      }
+      m.anim = veh.KNOCKED_ANIM;
+      m.x = clamp(m.x, -BOUND, BOUND);
+      m.z = clamp(m.z, -BOUND, BOUND);
+      this.firePressed = false;
       return;
     }
 
@@ -524,7 +549,7 @@ export class Game {
     }
     m.vy -= GRAVITY * dt;
     m.y += m.vy * dt;
-    if (m.y < 2) veh.collideWithCars(m, [...this.parked.values()]);
+    if (m.y < 2) veh.collideWithCars(m, this.allCars());
     const floor = geo.collide(m, this.buildings);
     if (m.y <= floor) {
       m.y = floor;
@@ -594,6 +619,7 @@ export class Game {
       if (k === 'p' && id === this.myId) continue;
       t = Math.min(t, geo.capsuleHit(a, e, pos));
     }
+    for (const c of this.allCars()) t = Math.min(t, veh.segCar(a, e, c, c.stats));
     const target = geo.lerp(a, e, Math.min(t, 1));
     const toTarget = geo.sub(target, origin);
     let d = Math.hypot(...toTarget) > 1.5 ? geo.normalize(toTarget) : dir;
@@ -604,7 +630,10 @@ export class Game {
   /** Living characters that bullets can hit: [kind, id, pos]. */
   targets() {
     const out = [];
-    for (const p of this.players.values()) if (p.alive && p.pos) out.push(['p', p.id, p.pos]);
+    for (const p of this.players.values()) {
+      const inCar = p.id === this.myId ? this.driving : p.vehicle;
+      if (p.alive && p.pos && !inCar) out.push(['p', p.id, p.pos]);
+    }
     for (const n of this.npcs.values()) if (n.alive && n.pos) out.push(['n', n.id, n.pos]);
     return out;
   }
@@ -623,6 +652,7 @@ export class Game {
     const origin = o.map(r2), dir = d.map(r4);
     this.npcShots.push([n.id, ...origin, ...dir]);
     this.spawnBullet({ o: origin, d, range, by: ['n', n.id], mode: 'npc' });
+    this.shotAtMyCar(origin, d, range, NPC_TYPES[n.type]?.damage);
     this.playShot(origin, 'npc');
     this.notifyShot(origin, ['n', n.id]);
   }
@@ -672,6 +702,7 @@ export class Game {
   updateBullets(dt) {
     if (!this.bullets.length) return;
     const chars = this.targets();
+    const cars = this.allCars();
     for (const b of this.bullets) {
       const step = Math.min(BULLET_SPEED * dt, b.left);
       const a = b.p, e = geo.add(a, geo.scale(b.d, step));
@@ -684,6 +715,14 @@ export class Game {
         if (s < t) {
           t = s;
           hit = [k, id];
+        }
+      }
+      for (const c of cars) {
+        if (Math.abs(c.x - a[0]) > step + 6 || Math.abs(c.z - a[2]) > step + 6) continue;
+        const s = veh.segCar(a, e, c, c.stats);
+        if (s < t) {
+          t = s;
+          hit = null; // the car takes it (the driver's client counts the damage)
         }
       }
       if (t <= 1) {
@@ -730,8 +769,19 @@ export class Game {
   updateEffects(dt) {
     for (const fx of this.effects) {
       fx.ttl -= dt;
-      fx.obj.scale.setScalar(Math.max(0.01, fx.ttl / fx.life) * 1.5);
-      if (fx.ttl <= 0) this.world.level.remove(fx.obj);
+      const left = Math.max(0.01, fx.ttl / fx.life);
+      if (fx.grow) {
+        // smoke, fire and blasts: rise, swell and fade
+        fx.obj.position.y += (fx.rise ?? 0) * dt;
+        fx.obj.scale.setScalar(0.4 + (1 - left) * fx.grow);
+        if (fx.obj.material.transparent && !fx.rise) fx.obj.material.opacity = left;
+      } else {
+        fx.obj.scale.setScalar(left * 1.5);
+      }
+      if (fx.ttl <= 0) {
+        this.world.level.remove(fx.obj);
+        if (fx.obj.material !== this.smokeMat && fx.obj.material !== this.fireMat && fx.obj.material !== this.sparkMat) fx.obj.material.dispose();
+      }
     }
     this.effects = this.effects.filter((fx) => fx.ttl > 0);
   }
@@ -743,13 +793,15 @@ export class Game {
 
   // ---------------------------------------------------------------- vehicles
 
-  addParked({ x, z, heading, mod, color, model }) {
+  addParked({ x, z, heading, mod, color, model, hp = null, wrecked = false }) {
     mod ??= this.content.vehicles[0];
     model ??= new CarModel(mod, color);
     model.setPose(x, z, heading);
     if (!model.object.parent) this.world.level.add(model.object);
     const id = ++this.parkedSeq;
-    const car = { id, x, z, heading, mod, color, model, stats: veh.statsOf(mod) };
+    const stats = veh.statsOf(mod);
+    const car = { id, x, z, heading, mod, color, model, stats, hp: hp ?? stats.hp, wrecked, vx: 0, vz: 0 };
+    if (wrecked) this.burnOut(car);
     this.parked.set(id, car);
     return car;
   }
@@ -761,11 +813,11 @@ export class Game {
     return car;
   }
 
-  /** Nearest parked car (optionally of one type). reach=true: close enough to get in. */
+  /** Nearest drivable parked car (optionally of one type). reach=true: close enough to get in. */
   nearestParked(x, z, mod = null, reach = false) {
     let best = null, bestD = reach ? Infinity : 8;
     for (const c of this.parked.values()) {
-      if (mod && c.mod !== mod) continue;
+      if (c.wrecked || (mod && c.mod !== mod)) continue;
       const d = Math.hypot(c.x - x, c.z - z);
       if (reach && d > c.stats.length / 2 + 1.6) continue;
       if (d < bestD) {
@@ -776,10 +828,18 @@ export class Game {
     return best;
   }
 
+  /** Every car in the world: parked, mine, and other players'. */
+  allCars() {
+    const cars = [...this.parked.values()];
+    if (this.driving) cars.push(this.driving);
+    for (const p of this.players.values()) if (p.vehicle) cars.push(p.vehicle);
+    return cars;
+  }
+
   toggleVehicle() {
-    if (!this.me.alive) return;
+    if (!this.me.alive || this.me.knock) return;
     if (this.driving) {
-      this.exitVehicle();
+      if (!this.driving.dying) this.exitVehicle();
       return;
     }
     const car = this.nearestParked(this.me.x, this.me.z, null, true);
@@ -789,12 +849,12 @@ export class Game {
   enterVehicle(car) {
     this.takeParked(car.id);
     const m = this.me;
-    this.driving = { ...car, speed: 0, steer: 0, code: veh.vehicleCode(car.mod.id) };
+    this.driving = { ...car, speed: 0, steer: 0, vx: 0, vz: 0, hist: [], dying: 0 };
     Object.assign(m, { x: car.x, y: 0, z: car.z, vy: 0, yaw: car.heading, reloading: false });
     this.mouseDown = false;
   }
 
-  exitVehicle() {
+  exitVehicle({ wrecked = false } = {}) {
     const d = this.driving;
     const m = this.me;
     this.driving = null;
@@ -804,22 +864,31 @@ export class Game {
     const p = { x: d.x - Math.cos(d.heading) * out, y: 0, z: d.z + Math.sin(d.heading) * out };
     geo.collide(p, this.buildings);
     Object.assign(m, { x: p.x, y: 0, z: p.z, vy: 0, anim: 0, yaw: d.heading });
-    this.addParked(d);
+    this.addParked({ ...d, wrecked });
   }
 
   updateDriving(dt, now) {
     const d = this.driving, m = this.me, k = this.keys;
-    const input = {
-      throttle: (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
-      steer: (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0),
-      handbrake: k.has('Space'),
-    };
+    const input = d.dying
+      ? { throttle: 0, steer: 0, handbrake: false } // on fire: the engine's dead
+      : {
+          throttle: (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0),
+          steer: (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0),
+          handbrake: k.has('Space'),
+        };
     veh.driveCar(d, d.stats, input, dt);
-    if (veh.collideCar(d, d.stats, this.buildings, [...this.parked.values()])) d.speed *= Math.max(0, 1 - dt * 12);
+    const others = this.allCars().filter((c) => c !== d);
+    if (veh.collideCar(d, d.stats, this.buildings, others)) d.speed *= Math.max(0, 1 - dt * 12);
     d.x = clamp(d.x, -BOUND + 3, BOUND - 3);
     d.z = clamp(d.z, -BOUND + 3, BOUND - 3);
+    d.vx = -Math.sin(d.heading) * d.speed;
+    d.vz = -Math.cos(d.heading) * d.speed;
+    // recent poses, because shooters aim at where they saw us a moment ago
+    d.hist.push({ t: now, x: d.x, z: d.z, heading: d.heading });
+    while (d.hist.length && d.hist[0].t < now - 400) d.hist.shift();
 
-    Object.assign(m, { x: d.x, y: 0, z: d.z, vy: 0, anim: d.code, onGround: true });
+    const anim = veh.vehicleAnim(d.mod.id, d.dying ? 0 : d.hp / d.stats.hp);
+    Object.assign(m, { x: d.x, y: 0, z: d.z, vy: 0, anim, onGround: true });
     // swing the camera back behind the car when the mouse is idle
     if (now - this.lastMouse > 1200 && Math.abs(d.speed) > 3) {
       m.yaw = lerpAngle(m.yaw, d.heading, Math.min(1, dt * 2.5));
@@ -827,29 +896,173 @@ export class Game {
     }
     d.model.setPose(d.x, d.z, d.heading);
     d.model.update(dt, d.speed, d.steer);
-    sfx.engine(Math.abs(d.speed) / d.stats.maxSpeed);
+    sfx.engine(d.dying ? null : Math.abs(d.speed) / d.stats.maxSpeed);
+
+    // out of health: burn for a moment (so everyone sees it), then blow up
+    if (d.dying && now >= d.dying) {
+      this.explode(d.x, d.z);
+      this.exitVehicle({ wrecked: true });
+      const v = veh.blastImpact(d.x, d.z, this.me);
+      if (v) this.me.knock = { ...v, t: 0 };
+      this.hud.feed('Your car blew up!');
+    }
+  }
+
+  /** A bullet was fired (o, unit direction d): if it hits the car I'm driving, the car takes the damage. */
+  shotAtMyCar(o, d, range, damage) {
+    const car = this.driving;
+    if (!car || car.dying || !damage) return;
+    if (Math.hypot(o[0] - car.x, o[2] - car.z) > range + 10) return;
+    const e = geo.add(o, geo.scale(d, range));
+    const wall = geo.segBuildings(o, e, this.buildings);
+    // where I am now, and where the shooter probably saw me (~100-250 ms ago)
+    const poses = [car, ...car.hist.filter((h, i) => i % 3 === 0)];
+    const hit = poses.some((pose) => veh.segCar(o, e, pose, car.stats) < wall);
+    if (!hit) return;
+    car.hp = Math.max(0, car.hp - damage);
+    this.hud.damage();
+    if (car.hp <= 0) {
+      car.dying = performance.now() + 700;
+      this.hud.feed("Your car is on fire! It's going to blow!");
+    }
+  }
+
+  /** Cars sending people flying. Each client launches only what it simulates: itself, and NPCs if it's the host. */
+  carImpacts(now) {
+    const me = this.me;
+    const cars = [];
+    if (this.driving) cars.push([this.driving, ['p', this.myId]]);
+    for (const p of this.players.values()) if (p.vehicle) cars.push([p.vehicle, ['p', p.id]]);
+    if (!cars.length) return;
+
+    const fresh = (key) => {
+      if (now - (this.recentHits.get(key) ?? -Infinity) < HIT_COOLDOWN) return false;
+      this.recentHits.set(key, now);
+      return true;
+    };
+    for (const [car, by] of cars) {
+      const mine = car === this.driving;
+      // me, on foot
+      if (!mine && me.alive && !this.driving) {
+        const v = veh.carImpact(car, me);
+        if (v && fresh(`${by[1]}:me`)) {
+          me.knock = { ...v, t: 0 };
+          me.onGround = false;
+          sfx.thump(0);
+          this.hud.damage();
+          this.hud.feed(`${this.nameOf(by)} ran you over`);
+        }
+      }
+      // NPCs: the host moves them, so the host launches them
+      for (const n of this.npcs.values()) {
+        if (!n.alive) continue;
+        const pos = this.isHost ? n : n.pos;
+        if (!pos) continue;
+        const v = veh.carImpact(car, pos);
+        if (!v || !fresh(`${by[1]}:n${n.id}`)) continue;
+        if (this.isHost) {
+          n.knock = { ...v, t: 0 };
+          n.brain?.onRunOver(by, this);
+        }
+        if (mine) this.bump();
+      }
+      // other players launch themselves; the driver just feels the bump
+      if (mine) {
+        for (const p of this.players.values()) {
+          if (p.id === this.myId || !p.alive || p.vehicle || !p.pos) continue;
+          if (veh.carImpact(car, p.pos) && fresh(`me:p${p.id}`)) this.bump();
+        }
+      }
+    }
+  }
+
+  bump() {
+    this.driving.speed *= 0.8;
+    sfx.thump(0);
+  }
+
+  explode(x, z) {
+    const flash = new THREE.Mesh(this.puffGeo, this.blastMat.clone());
+    flash.position.set(x, 1.2, z);
+    this.world.level.add(flash);
+    this.effects.push({ obj: flash, ttl: 0.5, life: 0.5, grow: 14 });
+    for (let i = 0; i < 8; i++) this.puff(x, z, true, 2.5);
+    sfx.boom(Math.hypot(x - this.me.x, z - this.me.z));
+    // the blast throws people around (no damage: the server only knows about bullets)
+    const me = this.me;
+    if (me.alive && !this.driving) {
+      const v = veh.blastImpact(x, z, me);
+      if (v) me.knock = { ...v, t: 0 };
+    }
+    if (this.isHost) {
+      for (const n of this.npcs.values()) {
+        const v = n.alive && veh.blastImpact(x, z, n);
+        if (v) n.knock = { ...v, t: 0 };
+      }
+    }
+  }
+
+  /** Turns a parked car into a burnt-out wreck. */
+  burnOut(car) {
+    car.wrecked = true;
+    car.burnUntil = performance.now() + 20000;
+    car.model.object.traverse((o) => {
+      if (!o.material?.color) return;
+      o.material = o.material.clone();
+      o.material.color.multiplyScalar(0.06); // colors are linear, so this is charcoal
+    });
+  }
+
+  puff(x, z, fire, spread = 0.6) {
+    const mesh = new THREE.Mesh(this.puffGeo, fire ? this.fireMat : this.smokeMat);
+    mesh.position.set(x + (Math.random() - 0.5) * spread, 1.3, z + (Math.random() - 0.5) * spread);
+    this.world.level.add(mesh);
+    const life = fire ? 0.5 : 1.6;
+    this.effects.push({ obj: mesh, ttl: life, life, rise: fire ? 2.5 : 2, grow: fire ? 1.2 : 2.5 });
+  }
+
+  /** Damaged cars smoke, badly damaged ones burn, wrecks smoulder. */
+  carSmoke(dt, now) {
+    for (const c of this.allCars()) {
+      const hp = c.wrecked ? (now < c.burnUntil ? 0.1 : 1) : c.dying ? 0 : c.hp / c.stats.hp;
+      if (hp >= 0.5) continue;
+      c.smokeAt = (c.smokeAt ?? 0) - dt;
+      if (c.smokeAt > 0) continue;
+      c.smokeAt = hp < 0.2 ? 0.08 : 0.2;
+      // from the engine, at the front
+      const f = c.stats.length * 0.35;
+      this.puff(c.x - Math.sin(c.heading) * f, c.z - Math.cos(c.heading) * f, hp < 0.2 && Math.random() < 0.5);
+    }
   }
 
   /** Other players drive by sending a vehicle code as their anim value. */
   syncRemoteVehicle(p, dt) {
     const inCar = p.alive && veh.isVehicleAnim(p.pos.a);
+    const info = inCar ? veh.decodeVehicleAnim(p.pos.a) : null;
     if (inCar && !p.vehicle) {
-      const mod = this.vehicleByCode.get(p.pos.a) ?? this.content.vehicles[0];
+      const mod = this.vehicleByCode.get(info.code) ?? this.content.vehicles[0];
       // they probably took the parked car of that type next to them
       const near = this.nearestParked(p.pos.x, p.pos.z, mod);
       const car = near ? this.takeParked(near.id) : null;
       const color = car?.color ?? pick(mod.colors?.length ? mod.colors : veh.CAR_COLORS, p.name);
       const model = car?.model ?? new CarModel(mod, color);
       if (!model.object.parent) this.world.level.add(model.object);
-      p.vehicle = { mod, color, model, stats: veh.statsOf(mod), x: p.pos.x, z: p.pos.z, heading: p.pos.r, speed: 0 };
+      const stats = veh.statsOf(mod);
+      p.vehicle = { mod, color, model, stats, hp: stats.hp, x: p.pos.x, z: p.pos.z, heading: p.pos.r, speed: 0, vx: 0, vz: 0 };
     } else if (!inCar && p.vehicle) {
       this.parkRemoteVehicle(p);
     }
     if (p.vehicle && inCar) {
       const v = p.vehicle;
       const dx = p.pos.x - v.x, dz = p.pos.z - v.z;
-      const forward = -Math.sin(v.heading) * dx - Math.cos(v.heading) * dz;
-      v.speed = dt > 0 ? forward / dt : 0;
+      if (dt > 0) {
+        const s = Math.min(1, dt * 12); // smooth out snapshot jitter
+        v.vx += (dx / dt - v.vx) * s;
+        v.vz += (dz / dt - v.vz) * s;
+      }
+      v.speed = -Math.sin(v.heading) * v.vx - Math.cos(v.heading) * v.vz;
+      v.hp = info.hp * v.stats.hp;
+      v.lastHp = info.hp;
       Object.assign(v, { x: p.pos.x, z: p.pos.z, heading: p.pos.r });
       v.model.setPose(v.x, v.z, v.heading);
       v.model.update(dt, v.speed, 0);
@@ -860,7 +1073,10 @@ export class Game {
   parkRemoteVehicle(p) {
     const v = p.vehicle;
     p.vehicle = null;
-    this.addParked({ x: v.x, z: v.z, heading: v.heading, mod: v.mod, color: v.color, model: v.model });
+    // their car was at zero health when they got out: it blew up
+    const wrecked = v.lastHp === 0;
+    if (wrecked) this.explode(v.x, v.z);
+    this.addParked({ x: v.x, z: v.z, heading: v.heading, mod: v.mod, color: v.color, model: v.model, hp: v.hp, wrecked });
   }
 
   // ---------------------------------------------------------------- camera, network, HUD
@@ -916,9 +1132,10 @@ export class Game {
       hp: m.hp, weapon: m.weapon, ammo: m.ammo[m.weapon], mag: WEAPONS[m.weapon].mag,
       reloading: m.reloading, players: this.players.size, npcs, host, isHost: this.isHost,
       speed: this.driving ? Math.abs(this.driving.speed) * 3.6 : null,
+      carHp: this.driving ? Math.ceil((100 * this.driving.hp) / this.driving.stats.hp) : null,
     });
     let prompt = '';
-    if (this.driving) prompt = `F: get out of the ${this.driving.mod.name ?? this.driving.mod.id}`;
+    if (this.driving) prompt = this.driving.dying ? '' : `F: get out of the ${this.driving.mod.name ?? this.driving.mod.id}`;
     else if (m.alive) {
       const c = this.nearestParked(m.x, m.z, null, true);
       if (c) prompt = `F: drive the ${c.mod.name ?? c.mod.id}`;

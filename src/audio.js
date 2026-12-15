@@ -69,3 +69,32 @@ export function shot(distance, kind = 'npc') {
   src.start(t);
   src.stop(t + 0.35);
 }
+
+/** A car hitting someone. */
+export function thump(distance) {
+  burst(distance, 420, 0.7, 0.25, 120);
+}
+
+/** A car blowing up. */
+export function boom(distance) {
+  burst(distance, 260, 1.0, 1.2, 400);
+}
+
+function burst(distance, freq, loud, length, reach) {
+  if (!ctx || ctx.state !== 'running') return;
+  const vol = Math.max(0, 1 - distance / reach);
+  if (vol < 0.02) return;
+  const t = ctx.currentTime;
+  const src = ctx.createBufferSource();
+  src.buffer = noise;
+  src.playbackRate.value = 0.4;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = freq;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(loud * vol, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + length);
+  src.connect(filter).connect(gain).connect(ctx.destination);
+  src.start(t);
+  src.stop(t + length + 0.05);
+}

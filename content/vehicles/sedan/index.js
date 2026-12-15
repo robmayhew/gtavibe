@@ -4,7 +4,7 @@
 export default {
   id: 'sedan',
   name: 'Sedan',
-  stats: { maxSpeed: 36, accel: 15, turn: 1.9, length: 4.4, width: 1.9 },
+  stats: { maxSpeed: 36, accel: 15, turn: 1.9, length: 4.4, width: 1.9, height: 1.5, hp: 150 },
 
   create(THREE, { color }) {
     const root = new THREE.Group();

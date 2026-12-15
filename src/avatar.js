@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { pick, asObject, fallbackCharacter } from './content.js';
+import { KNOCKED_ANIM } from './vehicles.js';
 
 export class Avatar {
   /**
@@ -26,11 +27,17 @@ export class Avatar {
     }
     const object = asObject(made) ?? asObject(fallbackCharacter.create(THREE, opts));
     this.animate = typeof made?.update === 'function' ? made.update : null;
-    this.body.add(object);
+    // tumbling spins the model around its middle, not its feet
+    this.spin = new THREE.Group();
+    this.spin.position.y = 1;
+    object.position.y -= 1;
+    this.spin.add(object);
+    this.body.add(this.spin);
 
     this.alive = true;
     this.anim = 0;
     this.fall = 0;
+    this.tumble = 0;
     this.name = name;
     this.hp = hp;
     this.max = max;
@@ -92,11 +99,21 @@ export class Avatar {
   update(dt, time) {
     const target = this.alive ? 0 : Math.PI / 2;
     this.fall += (target - this.fall) * Math.min(1, dt * 8);
+    // anim 3: sent flying by a car, so tumble head over heels
+    const flying = this.alive && this.anim === KNOCKED_ANIM;
+    if (flying) this.tumble += dt * 9;
+    else {
+      const rest = Math.round(this.tumble / (Math.PI * 2)) * Math.PI * 2;
+      this.tumble += (rest - this.tumble) * Math.min(1, dt * 10);
+    }
     this.body.rotation.x = this.fall;
     this.body.position.y = 0.25 * (this.fall / (Math.PI / 2));
+    this.spin.rotation.x = this.tumble;
+    this.spin.rotation.z = flying ? Math.sin(this.tumble * 0.7) * 0.6 : 0;
     if (this.animate) {
       try {
-        this.animate({ anim: this.alive ? this.anim : 0, dt, time, alive: this.alive });
+        const anim = this.alive && this.anim >= 0 && this.anim <= 2 ? this.anim : 0;
+        this.animate({ anim, dt, time, alive: this.alive });
       } catch (e) {
         console.error(e);
         this.animate = null;

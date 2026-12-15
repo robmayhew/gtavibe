@@ -3,7 +3,7 @@
 export default {
   id: 'pickup',
   name: 'Pickup',
-  stats: { maxSpeed: 32, accel: 13, turn: 1.6, length: 5.2, width: 2.1 },
+  stats: { maxSpeed: 32, accel: 13, turn: 1.6, length: 5.2, width: 2.1, height: 1.95, hp: 200 },
   colors: ['#7a1f1f', '#2c4a6e', '#d8d2c4', '#3d4a2f', '#1e1e1e', '#9c6b2f'],
 
   create(THREE, { color }) {

@@ -52,7 +52,7 @@ export class Hud {
     apply(value);
   }
 
-  stats({ hp, weapon, ammo, mag, reloading, players, npcs, host, isHost, speed }) {
+  stats({ hp, weapon, ammo, mag, reloading, players, npcs, host, isHost, speed, carHp }) {
     this.#set('hp', hp, (v) => {
       $('hpFill').style.width = `${Math.max(0, v)}%`;
       $('hpFill').style.background = v > 50 ? '#4cd964' : v > 25 ? '#ffcc00' : '#ff3b30';
@@ -60,7 +60,7 @@ export class Hud {
     });
     const driving = speed != null;
     this.#set('driving', driving, (v) => ($('crosshair').hidden = v));
-    this.#set('weapon', driving ? 'SPEED' : weapon.toUpperCase(), (v) => ($('weapon').textContent = v));
+    this.#set('weapon', driving ? `CAR ${Math.max(0, carHp)}%` : weapon.toUpperCase(), (v) => ($('weapon').textContent = v));
     this.#set('ammo', driving ? `${Math.round(speed)} km/h` : reloading ? 'RELOADING' : `${ammo} / ${mag}`, (v) => ($('ammo').textContent = v));
     this.#set('players', `${players} player${players === 1 ? '' : 's'} · ${npcs} NPC${npcs === 1 ? '' : 's'}`, (v) => ($('counts').textContent = v));
     this.#set('host', isHost ? 'You are the host' : host ? `Host: ${host}` : 'No host (press H)', (v) => {
@@ -166,6 +166,7 @@ export class Hud {
     };
     ctx.fillStyle = '#5fa8d3';
     for (const c of game.parked.values()) {
+      ctx.fillStyle = c.wrecked ? '#555' : '#5fa8d3';
       if (Math.abs(c.x - me.x) > 170 || Math.abs(c.z - me.z) > 170) continue;
       ctx.save();
       ctx.translate(c.x, c.z);

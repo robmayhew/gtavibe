@@ -4,6 +4,7 @@ Each contribution lives in its own folder, so people can work in parallel withou
 
 ```
 content/
+  map.txt                         (shared: where buildings go)
   characters/<your-name>/index.js
   buildings/<your-name>/index.js
   scenes/<your-name>/index.js
@@ -44,7 +45,7 @@ export default {
 export default {
   id: 'my-building',
   create(THREE, b) {
-    // b: { x, z, w, d, h, minX, maxX, minZ, maxZ, hue, sat, light, index, instanceId }
+    // b: { x, z, w, d, h, minX, maxX, minZ, maxZ, hue, sat, light, style, col, row, index, instanceId }
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), new THREE.MeshLambertMaterial());
     mesh.position.set(b.x, b.h / 2, b.z);
     return mesh; // or { object: mesh }
@@ -52,10 +53,10 @@ export default {
 };
 ```
 
-- The city layout comes from the shared server protocol (see `API.md`, Appendix A). Your module only decides how a building **looks**.
+- Where buildings go, and how big they are, is set in `content/map.txt` (see the main README). Your module only decides how a building **looks**. To put your style on the map, add a legend line that uses your folder name, then put its symbol on some lots.
 - **Keep the walls on the footprint** (`w × d`, centered on `x, z`) and the roof at height `h`. Collision and bullets use that box whatever you draw, so a building that looks bigger or smaller than its box will confuse players.
 - You can add details such as roof clutter, signs or awnings, but they're cosmetic only.
-- Each building picks a style from a hash of the instance and the building index.
+- If the map names a style that isn't installed, the lot uses one that is.
 
 ## Vehicles
 
@@ -63,7 +64,7 @@ export default {
 export default {
   id: 'my-car',            // keep it stable: it's how other players' clients know which car you're driving
   name: 'My car',          // shown in "F: drive the …"
-  stats: { maxSpeed: 36, accel: 15, turn: 1.9, length: 4.4, width: 1.9 },
+  stats: { maxSpeed: 36, accel: 15, turn: 1.9, length: 4.4, width: 1.9, height: 1.5, hp: 150 },
   colors: ['#b3202a', '#1f4e9c'], // optional paint colors for parked cars
   create(THREE, { color }) {
     const object = new THREE.Group();
@@ -78,7 +79,8 @@ export default {
 };
 ```
 
-- Face **−Z**, sit on `y = 0`, and match `length` and `width`. The game uses those for collision.
+- Face **−Z**, sit on `y = 0`, and match `length`, `width` and `height` (to the roof). The game uses that box for collision and bullets.
+- `hp` is how much shooting the car takes before it blows up. A pistol bullet does 25 and a rifle bullet 15.
 - `maxSpeed` is in units per second (×3.6 for km/h). It's capped at 55, because the server limits how far a player can move per update.
 - Other stats you can set: `reverseSpeed` (default 8) and `brake` (default 30).
 

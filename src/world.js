@@ -2,7 +2,8 @@
 // (buildings and scene content from the content folders).
 
 import * as THREE from 'three';
-import { cityLayout, mulberry32 } from './city.js';
+import { mulberry32 } from './city.js';
+import { mapBuildings } from './cityMap.js';
 import { pick, asObject, hashString, fallbackBuilding } from './content.js';
 
 const SKY = 0xa9cde8;
@@ -33,13 +34,15 @@ export class World {
     this.buildings = [];
   }
 
-  /** Builds the city for an instance id. Returns the collision boxes. */
+  /** Builds the city from content/map.txt. Returns the collision boxes. */
   build(instanceId, content) {
     this.clear();
-    const buildings = cityLayout(instanceId);
+    const buildings = mapBuildings(content.map);
+    const styles = new Map(content.buildings.map((m) => [m.id, m]));
 
     buildings.forEach((b, i) => {
-      const mod = pick(content.buildings, `${instanceId}:${i}`);
+      // a style that isn't installed falls back to one that is
+      const mod = styles.get(b.style) ?? pick(content.buildings, `${b.col},${b.row}`);
       let obj;
       try {
         // pass a copy so content can't change the collision data

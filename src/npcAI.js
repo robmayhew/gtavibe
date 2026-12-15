@@ -2,12 +2,13 @@
 // Values follow API.md §8 "NPC types".
 
 import * as geo from './geometry.js';
+import { flyStep, KNOCKED_ANIM } from './vehicles.js';
 
 export const NPC_TYPES = {
   // thugs attack any player they can see
-  thug: { hp: 60, armed: true, hostile: true, interval: 700, range: 60, walk: 3, run: 7.5, sight: 55, engage: 35, spread: 0.025 },
+  thug: { hp: 60, damage: 8, armed: true, hostile: true, interval: 700, range: 60, walk: 3, run: 7.5, sight: 55, engage: 35, spread: 0.025 },
   // guards only fight back against players who attack them or shoot nearby
-  guard: { hp: 120, armed: true, hostile: false, interval: 1000, range: 90, walk: 2.5, run: 6, sight: 75, engage: 55, spread: 0.015 },
+  guard: { hp: 120, damage: 14, armed: true, hostile: false, interval: 1000, range: 90, walk: 2.5, run: 6, sight: 75, engage: 55, spread: 0.015 },
   civilian: { hp: 30, armed: false, walk: 1.8, flee: 8 },
 };
 
@@ -57,6 +58,13 @@ export class NpcBrain {
     }
   }
 
+  /** A car sent this NPC flying. by: ['p', driverId] */
+  onRunOver(by, game) {
+    if (this.cfg.armed) this.attacker = by[1];
+    else this.flee(game.posOf(by) ?? this.npc, 8000);
+    this.thinkAt = 0;
+  }
+
   flee(from, ms) {
     this.fleeFrom = { x: from.x, z: from.z };
     this.fleeUntil = performance.now() + ms;
@@ -91,6 +99,12 @@ export class NpcBrain {
 
   update(dt, now, game) {
     const n = this.npc, c = this.cfg;
+    if (n.knock) {
+      // flying after a car hit: no control until it lands and gets up
+      if (!flyStep(n, game.buildings, dt)) n.knock = null;
+      n.a = n.alive ? KNOCKED_ANIM : 0;
+      return;
+    }
     n.y = 0;
     if (!n.alive) {
       n.a = 0;
